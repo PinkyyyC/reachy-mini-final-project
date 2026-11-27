@@ -5,8 +5,10 @@ Reachy Mini sits in front of two people and takes part in their conversation. It
 answers when it's being spoken to. It replies out loud with a matching emotion move, turned
 toward the person it's answering.
 
-Everything runs on a Mac. Replies are written by Claude; speech-to-text, speech detection,
-face tracking and the voice all run locally.
+Everything runs on a Mac. Speech-to-text, speech detection, face tracking and the voice all
+run locally. Replies are written by Claude (needs an API key), or by a local model through
+Ollama if you'd rather run fully offline (see [Setup](#setup), step 3). Without either,
+Reachy answers with pre-written lines.
 
 ## How it works
 
@@ -37,7 +39,8 @@ face tracking and the voice all run locally.
   is streamed, so Reachy starts speaking at the first sentence while the rest is still being
   written.
 - **Robot** (`robot/`): plays an emotion move from Pollen's emotions library, rotated to face
-  the speaker. Between replies the head follows whoever is talking, with an occasional nod.
+  the speaker. Between replies the head follows whoever is talking, and the antennas flick
+  out now and then to show Reachy is listening.
 
 ### When Reachy answers
 
@@ -46,13 +49,17 @@ In order of priority (`make_decision` in `decision/fusion.py`):
 | Situation | Reachy |
 |---|---|
 | Answering a question Reachy just asked **and** looking at Reachy | answers |
-| Said "Reachy" (anywhere in the sentence) | answers |
+| Said "Reachy" or "robot" (anywhere in the sentence) | answers |
 | The speaker is looking at Reachy | answers |
 | The speaker is looking away (at their partner) | stays quiet |
 | Nobody identified as the speaker | stays quiet |
 
-"Answering Reachy" means the sentence started within 8 s of Reachy finishing a question.
-While someone talks and looks at Reachy for 1.2 s, Reachy nods.
+"Answering Reachy" means the first sentence that starts within 8 s of Reachy finishing a
+question. Common Whisper mishearings of the name ("Richie", "Reechy", ...) also count as
+"Reachy".
+
+While listening (multimodal mode only), once people have been talking for 1.2 s, Reachy
+flicks both antennas outward twice as a backchannel, at most once every 8 s.
 
 ## Project layout
 
@@ -63,10 +70,10 @@ While someone talks and looks at Reachy for 1.2 s, Reachy nods.
 | `audio/speaker_nlp_model.py` | Speech detection, speech-to-text, utterance flags, Claude replies |
 | `audio/reachy_voice.py` | Text-to-speech (Kokoro, with macOS `say` as a fallback) |
 | `decision/fusion.py` | Who is being addressed, and should Reachy answer |
-| `decision/action_planner.py` | Listening behaviour (head follows the speaker, nods) and emotion-to-move mapping |
+| `decision/action_planner.py` | Listening behaviour (head follows the speaker, antenna flicks) and emotion-to-move mapping |
 | `vision/step4_gaze_and_lips.py` | Face, gaze and lip tracking |
 | `vision/step6_combined_cv_doa.py` | Combines vision with the robot's sound direction |
-| `robot/expression_control.py` | Emotion moves and nods, turned toward the speaker |
+| `robot/expression_control.py` | Emotion moves turned toward the speaker, and the listening antenna flick |
 | `robot/connection.py` | Connects to the robot over Wi-Fi (works around an SDK streaming issue) |
 | `tests/` | Tests for the speech pipeline |
 
@@ -96,11 +103,27 @@ You need a Mac with Apple Silicon (M1 or later) and **Python 3.12**.
    `kokoro-v1.0.int8.onnx` (92 MB); either works and the fastest one present is used. Without
    them, Reachy falls back to the macOS `say` voice.
 
-3. Add your Claude API key to `audio/.env` (this file is git-ignored):
+3. Choose how Reachy writes its replies:
+
+   **Option A: Claude (used in the study).** Add your Claude API key to `audio/.env` (this
+   file is git-ignored):
    ```
    ANTHROPIC_API_KEY=sk-ant-...
    ```
-   Without a key, Reachy answers with pre-written lines.
+
+   **Option B: a local model, no API key or internet needed.** Install the
+   [Ollama app](https://ollama.com/download), start it, and download the model (about 2.5 GB):
+   ```bash
+   ollama pull qwen3:4b-instruct
+   ```
+   Then switch the backend in `main.py` (in `run()`):
+   ```python
+   cfg = Config(use_llm=True, llm_backend="ollama", allow_interruptions=False)
+   ```
+   Local replies are usually slower than Claude's and are not streamed, so Reachy starts
+   speaking a little later.
+
+   With neither, Reachy still runs and answers with pre-written lines.
 
 4. Allow your terminal to use the **camera** and **microphone** in System Settings →
    Privacy & Security.
@@ -122,12 +145,16 @@ It connects to `reachy-mini.local`. A camera window opens with the tracking over
 it or press `q` to stop. If the wrong camera opens (for example an iPhone through Continuity
 Camera), pick another one with `--camera 1`.
 
-Experiment conditions (--mode):
-`main.py` accept --mode to switch between the experimental system and the study baseline:
+#### Experiment conditions (`--mode`)
 
---mode multimodal (default): Reachy tracks the active speaker's head position, nods while listening, and turns toward the speaker before replying.
+`main.py` takes `--mode` to switch between the experimental system and the study baseline:
 
---mode baseline: Reachy randomly shifts its gaze between participants every 2.5–5.0 s instead of following the speaker (turn-taking and reply triggers remain unchanged).
+- `--mode multimodal` (default, "Robot A" in the study): Reachy follows the active speaker
+  with its head, flicks its antennas while listening, and turns toward the speaker before
+  replying.
+- `--mode baseline` ("Robot B"): every 2.5–5.0 s Reachy looks at a randomly chosen person,
+  whoever is speaking, with no antenna flicks. Turn-taking and replies are exactly the same
+  as in multimodal mode.
 
 ```bash
 .venv/bin/python main.py --mode baseline
@@ -146,8 +173,7 @@ Experiment conditions (--mode):
    ```bash
    .venv/bin/python main_sim.py
    ```
-  Experiment conditions (--mode):
-  `main_sim.py` also accept --mode to switch between the experimental system and the study baseline
+   `main_sim.py` takes the same `--mode multimodal` / `--mode baseline` option.
 
 `main_sim.py` says which simulator it found. The simulator has no sound-direction sensor, so
 the speaker is worked out from the camera alone. For a lighter simulator without the 3D view,
@@ -197,7 +223,8 @@ Most behaviour is set in `Config` in `audio/speaker_nlp_model.py`:
 | `stt_model` | `"base.en"` | Whisper model; `"small.en"` is more accurate but about 0.3 s slower per sentence |
 | `stt_device` | `"auto"` | Apple GPU if available, else CPU; `"cpu"` to force the CPU |
 | `llm_model` | `"claude-haiku-5-5"` | The Claude model for replies |
-| `llm_backend` | `"claude"` | Or `"ollama"` for free local replies (needs the Ollama app) |
+| `llm_backend` | `"claude"` | Or `"ollama"` for free local replies (needs the Ollama app). `main.py` sets this itself, so change it there |
+| `ollama_model` | `"qwen3:4b-instruct"` | The local model used with `"ollama"` |
 | `followup_window_s` | `8.0` | How soon after Reachy's question a sentence counts as an answer |
 | `max_reply_sentences` | `2` | Reply length |
 | `task_items` | trip-planning topics | The topics of the study task; edit to match your study |
